@@ -8,7 +8,7 @@ RAD detects anomalous images and localizes defects without optimizing model para
 
 ## Run the published protocol
 
-Set up the [environment](#setup) and download the [encoder checkpoint](#pretrained-encoder). Choose the dataset below to prepare its split, build its reference bank and evaluate its test images. The recipes use the paper implementation’s four-layer configuration. Bank construction needs only the normal training split. Evaluation needs the test images and their annotations.
+Set up the [environment](#setup) and download the [encoder checkpoint](#pretrained-encoder). The four full-reference recipes below use all normal training images from the listed categories to build the bank. Evaluation uses the official test images and their annotations. For MVTec AD and VisA with limited normal references, see [few-shot settings and a one-shot example](#run-few-shot-rad).
 
 | Dataset | Prepare the data | Build and evaluate |
 | --- | --- | --- |
@@ -133,7 +133,7 @@ Alternatively, pass its local path with `--encoder_weight` in both the builder a
 
 ## Build a bank and evaluate
 
-Each example first builds a shared bank from the listed normal training categories, then evaluates their test images. Check [memory requirements](#memory-requirements) before starting. The commands preserve the original dataset-specific settings:
+Each full-reference example first builds a shared bank from the listed categories, then evaluates their test images. The table gives the retrieval count and spatial radius for each dataset. Check the [memory requirements](#memory-requirements) before starting.
 
 | Dataset | `k_image` | `pos_radius` | Reference root |
 | --- | ---: | ---: | --- |
@@ -142,7 +142,7 @@ Each example first builds a shared bank from the listed normal training categori
 | Real-IAD | 900 | 0 | `../Real-IAD` |
 | 3D-ADAM (RGB) | 48 | 1 | `../3D-ADAM` |
 
-All four recipes enable the positional bank, use layers `3 6 9 11`, resize to 512, center-crop to 448, and evaluate at mask resolution 256. Dataset-specific `k_image` values are explicit recipe settings, not automatic defaults.
+All four full-reference recipes enable the positional bank, use `--layer_idx_list 3 6 9 11`, resize to 512, center-crop to 448, and evaluate at mask resolution 256. Pass the dataset-specific `--k_image` value explicitly.
 
 ### Run MVTec AD
 
@@ -304,6 +304,41 @@ python rad_mvtec_visa_3dadam.py \
                 spurgear tapa2m1 tapa3m1 tapa4m1 tapatbb
 ```
 
+### Run few-shot RAD
+
+RAD ranks reference images by the cosine similarity of their final-block CLS tokens. For each query patch, it finds the closest allowed reference patch in each layer and averages the layer scores. The reference protocol determines the layers and which patch positions can match.
+
+| Reference protocol | DINOv3 ViT-B/16 blocks (1-based) | Builder `--layer_idx_list` (0-based) | Weight per layer | Patch search within retrieved images |
+| --- | --- | --- | --- | --- |
+| MVTec AD and VisA few-shot | 7, 10, 12 | `6 9 11` | 1/3 | Any position. Omit `--use_positional_bank`. |
+| Full-reference recipes above | 4, 7, 10, 12 | `3 6 9 11` | 1/4 | Enable `--use_positional_bank` with the dataset's `--pos_radius`. A radius of `0` matches only the same grid position. |
+| InsPLAD 16-shot (selected after comparing three and four layers) | 4, 7, 10, 12 | `3 6 9 11` | 1/4 | Any position. Omit `--use_positional_bank`. |
+
+The evaluator reads the layers from the bank and uses equal weights when `--layer_weights` is omitted. An earlier one-shot reply reports blocks 9, 10 and 12. The MVTec AD and VisA row above documents the current few-shot setting. [Original reply in issue #6](https://github.com/longkukuhi/RAD/issues/6#issuecomment-4902936429)
+
+For MVTec AD and VisA, a target-only bank contains just the target category's support. An equal-budget pooled bank contains the same number of normal images per included category. For the fixed-auxiliary setting, use the same auxiliary images in the one-shot and four-shot target runs.
+
+Stage the chosen images under `<category>/train/good/` in a separate support root. The builder includes every image in those folders. Pass the bank categories to the builder's `--item_list` and the test categories to the evaluator's `--item_list`. Set `--k_image` to the smaller of the dataset's retrieval count and the number of images in the bank.
+
+This target-only MVTec AD example uses `bottle/train/good/000.png` as its one support image and evaluates the full `bottle/test` split. For a specific experiment, copy its preselected support images with their original filenames. Both commands use the default [pretrained encoder](#pretrained-encoder).
+
+```bash
+DATA=../mvtec_anomaly_detection
+SUPPORT=$(mktemp -d)
+BANK=./bank/mvtec_bottle_1shot
+
+mkdir -p "$SUPPORT/bottle/train/good"
+cp "$DATA/bottle/train/good/000.png" "$SUPPORT/bottle/train/good/"
+
+python build_bank_multilayer.py \
+    --data_path "$SUPPORT" --item_list bottle \
+    --layer_idx_list 6 9 11 --bank_path "$BANK"
+
+python rad_mvtec_visa_3dadam.py \
+    --data_path "$DATA" --item_list bottle \
+    --bank_path "$BANK" --k_image 1 --save_name mvtec_bottle_1shot
+```
+
 ## Parameters and reproducibility
 
 | Option | Meaning / current behavior |
@@ -318,7 +353,7 @@ python rad_mvtec_visa_3dadam.py \
 | `--resize_mask` | Anomaly-map and ground-truth mask resolution. Default: 256. |
 | `--max_ratio` | Fraction of highest-scoring pixels averaged for the image score. Default: 0.01; 0 selects the maximum. A nonzero value must select at least one pixel. |
 | `--use_positional_bank` | Enables comparisons within a spatial patch neighborhood; disabled unless supplied. |
-| `--pos_radius` | Neighborhood radius in patch units; 0 uses the same patch position only. Default: 1. |
+| `--pos_radius` | Neighborhood radius in patch units when `--use_positional_bank` is enabled. The default radius is 1. A radius of 0 uses the same patch position only. |
 | `--layer_weights` | Optional finite weights in the saved bank's layer order. Omitted weights are uniform; provide one per layer to override. |
 | `--vis_max` | Maximum saved test visualizations per category. Default: 8; 0 disables image saving. |
 | `--save_dir`, `--save_name` | Outputs are placed under `<save_dir>/<save_name>/`. Use a distinct name for each new scientific configuration. |
@@ -333,7 +368,7 @@ The bank records the encoder/checkpoint SHA-256, preprocessing, category order, 
 
 Reference indices map to the bank's saved paths. Training images are needed for retrieved-neighbor visualizations and are checked against their fingerprints. With `--vis_max 0`, evaluation does not rebuild a training `ImageFolder` or require reference images just to load the saved features. Test data and the checkpoint remain required for provenance checks, including recovery.
 
-All four entry points use **seed 1** and expose no `--seed` option. The recipes schedule no additional seeds. Feature extraction and retrieval retain float32 precision, all normal references, all selected layers, the 512-to-448 preprocessing, and the original dataset-specific settings. Resource tuning must not silently change these scientific choices. The numerical checks do not establish bitwise equality across different GPU kernels or hardware; see [validation](docs/VALIDATION.md) and the [target-host comparison](docs/ROG_VALIDATION.md).
+All four entry points use **seed 1** and expose no `--seed` option. The recipes schedule no additional seeds. Feature extraction and retrieval retain float32 precision, the reference set and layers specified by each protocol, the 512-to-448 preprocessing, and the original dataset-specific settings. Resource tuning must not silently change these scientific choices. The numerical checks do not establish bitwise equality across different GPU kernels or hardware; see [validation](docs/VALIDATION.md) and the [target-host comparison](docs/ROG_VALIDATION.md).
 
 ## Outputs
 
