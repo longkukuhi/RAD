@@ -257,6 +257,10 @@ python rad_real_iad.py \
   --pos_radius 0
 ```
 
+For the published full-data Real-IAD result, keep all four layers (`3 6 9 11` in the CLI) with uniform weights and use the normal training images from all 30 categories to build one bank. With `--use_positional_bank --pos_radius 0`, each query patch is compared at the same grid position in its retrieved references. Setting the radius to `2` opens a 5 × 5 neighborhood around that position (clipped at the image boundary). [Paper, §5.1 and Appendix A](https://arxiv.org/html/2601.22763v3#A1)
+
+To check `audiojack` alone, keep that full bank and add `--item_list audiojack` to the **evaluation** command. Appendix M reports image AUROC/AP/F1-max of 87.9/83.6/72.5 and pixel AUROC/AP/F1-max/AUPRO of 99.2/57.6/58.8/94.7 for this category (percent). [Tables A14 and A15](https://arxiv.org/html/2601.22763v3#A13)
+
 ### Run 3D-ADAM
 
 Build the reference bank:
